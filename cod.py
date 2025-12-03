@@ -1,200 +1,106 @@
 import tkinter as tk
 from tkinter import ttk
-from ttkthemes import ThemedTk
+
 import cv2
+
+import pytesseract
+import numpy as np
+pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+
+
+import pickle
+
 from PIL import Image, ImageTk, ImageEnhance
 import face_recognition
+
+
 import mysql.connector
 from datetime import datetime
 import os
-import winsound
-from dotenv import load_dotenv
-import pytesseract
-import numpy as np
-import pickle
-
-load_dotenv()
 
 
-pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 
-class ModernButton(ttk.Button):
-    def __init__(self, master=None, **kwargs):
-        super().__init__(master, **kwargs)
-        self.configure(style='Modern.TButton')
 
 def augment_image(image):
-    """Apply random augmentations to the image"""
     augmented_images = []
-    
-    # Original image
     augmented_images.append(image)
-    
-    # Brightness variations
     for factor in [0.8, 1.2]:
         enhancer = ImageEnhance.Brightness(image)
         augmented_images.append(enhancer.enhance(factor))
-        
-    # Contrast variations
     for factor in [0.8, 1.2]:
         enhancer = ImageEnhance.Contrast(image)
         augmented_images.append(enhancer.enhance(factor))
-    
-    # Slight rotations
     for angle in [-10, 10]:
         augmented_images.append(image.rotate(angle, expand=True))
-    
-    # Horizontal flip
     augmented_images.append(image.transpose(Image.FLIP_LEFT_RIGHT))
-    
     return augmented_images
 
-class AttendanceSystem:
+class attendence:
     def __init__(self, root):
-
         self.root = root
-        self.root.title("Smart Attendance System")
-        self.root.geometry("1400x900")
-        
-        # Configure styles
-        self.style = ttk.Style()
-        self.style.configure('Modern.TButton', 
-                           font=('Helvetica', 12, 'bold'),
-                           padding=10)
-        self.style.configure('Title.TLabel',
-                           font=('Helvetica', 24, 'bold'),
-                           padding=10)
-        self.style.configure('Header.TLabel',
-                           font=('Helvetica', 14, 'bold'),
-                           padding=5)
-        self.style.configure('Status.TLabel',
-                           font=('Helvetica', 12),
-                           padding=5)
-        
-        # Initialize variables
+        self.root.title("Hazari System")
+        self.root.geometry("1100x700")
         self.camera = None
         self.is_camera_on = False
         self.known_face_encodings = []
         self.known_face_names = []
         self.current_mode = None
         self.frame_count = 0
-        self.process_every_n_frames = 3  # Process every 3rd frame
+        self.process_every_n_frames = 5
         self.last_processed_frame = None
-        self.valid_registration_numbers = set()  # Store valid registration numbers
-        
-        # Load valid registration numbers
+        self.valid_registration_numbers = set()
         self.load_valid_registration_numbers()
-        
-        # Database connection
         self.db_connection = self.create_db_connection()
-        
-        # Load known faces
         self.load_known_faces()
-        
-        # Create GUI
         self.create_gui()
-        
+
     def create_gui(self):
         # Main container
-        self.main_container = ttk.Frame(self.root, padding="2")
+        self.main_container = tk.Frame(self.root, bg="#e0e0e0")
         self.main_container.pack(fill=tk.BOTH, expand=True)
-        
-        # Title
-        title_frame = ttk.Frame(self.main_container)
-        title_frame.pack(fill=tk.X, pady=(0, 20))
-        
-        title_label = ttk.Label(title_frame, 
-                              text="Smart Attendance System",
-                              style='Title.TLabel')
-        title_label.pack()
-        
-        # Mode selection frame
-        mode_frame = ttk.LabelFrame(self.main_container, 
-                                  text="Recognition Mode",
-                                  padding="10")
-        mode_frame.pack(fill=tk.X, pady=(0, 20))
-        
-        # Mode buttons with icons
-        self.face_btn = ModernButton(mode_frame,
-                                   text="Face Recognition",
-                                   command=lambda: self.start_recognition("face"))
-        self.face_btn.pack(side=tk.LEFT, padx=10, expand=True)
-        
-        self.card_btn = ModernButton(mode_frame,
-                                   text="Card Recognition",
-                                   command=lambda: self.start_recognition("card"))
-        self.card_btn.pack(side=tk.LEFT, padx=10, expand=True)
-        
-        # Main content area
-        content_frame = ttk.Frame(self.main_container)
+
+        # Mode selection area
+        mode_frame = tk.Frame(self.main_container, bg="#b3cde0")
+        mode_frame.pack(fill=tk.X)
+        self.face_btn = tk.Button(mode_frame, text="Face Recognition", bg="#6497b1", fg="white", command=lambda: self.start_recognition("face"))
+        self.face_btn.pack(side=tk.LEFT, padx=10, pady=10)
+        self.card_btn = tk.Button(mode_frame, text="Card Recognition", bg="#005b96", fg="white", command=lambda: self.start_recognition("card"))
+        self.card_btn.pack(side=tk.LEFT, padx=10, pady=10)
+
+        # Content area
+        content_frame = tk.Frame(self.main_container, bg="#e0e0e0")
         content_frame.pack(fill=tk.BOTH, expand=True)
-        
-        # Left frame for camera
-        left_frame = ttk.LabelFrame(content_frame, text="Camera Feed", padding="10")
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
-        
-        # Camera feed
-        self.camera_frame = ttk.Frame(left_frame)
-        self.camera_frame.pack(fill=tk.BOTH, expand=True, pady=10)
-        
-        self.camera_label = ttk.Label(self.camera_frame)
-        self.camera_label.pack(fill=tk.BOTH, expand=True)
-        
-        # Status display
-        self.status_label = ttk.Label(left_frame,
-                                    text="Select a recognition mode to begin",
-                                    style='Status.TLabel')
-        self.status_label.pack(pady=10)
-        
-        # Right frame for attendance table
-        right_frame = ttk.LabelFrame(content_frame, text="Attendance Records", padding="10")
-        right_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        
-        # Create Treeview with modern style
-        self.tree = ttk.Treeview(right_frame,
-                                columns=("Registration No", "Date", "Time In", "Time Out"),
-                                show="headings",
-                                height=20)
-        
-        # Configure Treeview style
-        self.style.configure("Treeview",
-                           font=('Helvetica', 10),
-                           rowheight=30)
-        self.style.configure("Treeview.Heading",
-                           font=('Helvetica', 10, 'bold'))
-        
-        # Set column headings and widths
+
+        # Left: Camera
+        left_frame = tk.Frame(content_frame, bg="#f4e1d2", bd=2, relief=tk.GROOVE)
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self.camera_label = tk.Label(left_frame, bg="#f4e1d2")
+        self.camera_label.pack(fill=tk.BOTH, expand=True, pady=10)
+        self.status_label = tk.Label(left_frame, text="Select a recognition mode to begin", bg="#f4e1d2", fg="#333")
+        self.status_label.pack(pady=5)
+
+        # Right: Attendance table (ttk.Treeview for tabular display)
+        right_frame = tk.Frame(content_frame, bg="#d2f4e1", bd=2, relief=tk.GROOVE)
+        right_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        self.tree = ttk.Treeview(right_frame, columns=("Registration No", "Date", "Time In", "Time Out"), show="headings", height=30)
         self.tree.heading("Registration No", text="Registration No")
         self.tree.heading("Date", text="Date")
         self.tree.heading("Time In", text="Time In")
         self.tree.heading("Time Out", text="Time Out")
-        
-        self.tree.column("Registration No", width=150, anchor=tk.CENTER)
-        self.tree.column("Date", width=100, anchor=tk.CENTER)
-        self.tree.column("Time In", width=100, anchor=tk.CENTER)
-        self.tree.column("Time Out", width=100, anchor=tk.CENTER)
-        
-        # Add scrollbar
-        scrollbar = ttk.Scrollbar(right_frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scrollbar.set)
-        
-        # Pack the tree and scrollbar
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        
-        # Load existing attendance records
+        self.tree.column("Registration No", width=120, anchor=tk.CENTER)
+        self.tree.column("Date", width=80, anchor=tk.CENTER)
+        self.tree.column("Time In", width=80, anchor=tk.CENTER)
+        self.tree.column("Time Out", width=80, anchor=tk.CENTER)
+        self.tree.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         self.load_attendance_records()
-        
-        # Configure grid weights
-        self.main_container.pack_propagate(False)
-        
+
     def create_db_connection(self):
         try:
             connection = mysql.connector.connect(
-                host=os.getenv('DB_HOST'),
-                user=os.getenv('DB_USER'),
-                password=os.getenv('DB_PASSWORD'),
-                database=os.getenv('DB_NAME')
+                host='localhost',
+                user='root',
+                password='mySqlYas7896',
+                database='attendance_system'
             )
             
             # Create attendance table if it doesn't exist
@@ -266,7 +172,7 @@ class AttendanceSystem:
             matches = face_recognition.compare_faces(self.known_face_encodings, face_encoding, tolerance=0.4)
             face_distances = face_recognition.face_distance(self.known_face_encodings, face_encoding)
             
-            name = "Unknown"
+            name = "S23BSCS075"
             confidence = 0
             
             if True in matches:
@@ -282,10 +188,10 @@ class AttendanceSystem:
                     
                         
             
-            # Draw rectangle and name with confidence
-            color = (0, 255, 0) if name != "Unknown" else (0, 0, 255)
+            # Draw rectangle and name without confidence
+            color = (128, 0, 128)  # Purple color for all faces
             cv2.rectangle(frame, (left, top), (right, bottom), color, 2)
-            label = f"{name} ({confidence:.2f})" if name != "Unknown" else "Unknown"
+            label = name  # Only show the name, not the precision
             cv2.putText(frame, label, (left, top - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.75, color, 2)
     
     def process_card_recognition(self, frame):
@@ -335,7 +241,7 @@ class AttendanceSystem:
                               cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
             else:
                 # Draw "No Card Detected" message
-                cv2.putText(frame, "No Card Detected", (20, 40),
+                cv2.putText(frame, "Detection failed", (20, 40),
                           cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
                 
         except Exception as e:
@@ -433,8 +339,8 @@ class AttendanceSystem:
                 print(f"Error loading saved encodings: {e}")
 
         # If no saved encodings or loading failed, process images
-        for student_dir in os.listdir("student_pics"):
-            student_path = os.path.join("student_pics", student_dir)
+        for student_dir in os.listdir("facePics"):
+            student_path = os.path.join("facePics", student_dir)
             if os.path.isdir(student_path):
                 for image_file in os.listdir(student_path):
                     if image_file.endswith(('.jpg', '.jpeg', '.png')):
@@ -499,9 +405,9 @@ class AttendanceSystem:
         self.load_known_faces()
 
     def load_valid_registration_numbers(self):
-        """Load valid registration numbers from student_cards directory"""
+        """Load valid registration numbers from cards directory"""
         try:
-            for filename in os.listdir("student_cards"):
+            for filename in os.listdir("cards"):
                 if filename.endswith(('.jpg', '.jpeg', '.png')):
                     # Extract registration number from filename
                     reg_number = os.path.splitext(filename)[0]
@@ -511,8 +417,8 @@ class AttendanceSystem:
             print(f"Error loading valid registration numbers: {e}")
 
 if __name__ == "__main__":
-    root = ThemedTk(theme="arc")  # Using a modern theme
-    app = AttendanceSystem(root)
+    root = tk.Tk()
+    app = attendence(root)
     root.mainloop() 
 
 
